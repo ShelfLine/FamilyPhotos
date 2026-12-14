@@ -4354,7 +4354,9 @@
         els.driveLinksInput.value = "";
         els.driveAlbumInput.value = "";
         closeDriveModal();
-        showToast(added > 0 ? `Loaded ${added} photo${added === 1 ? "" : "s"} from Google Drive!` : "Those Drive photos are already in your gallery");
+        showToast(added > 0
+          ? `Loaded ${added} photo${added === 1 ? "" : "s"}! Click 🔗 Share to open on your phone.`
+          : "Those Drive photos are already in your gallery");
       } catch (err) {
         const msg = err.message || "Could not load Google Drive folder link";
         els.driveError.textContent = msg;

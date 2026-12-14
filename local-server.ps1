@@ -241,6 +241,45 @@ try {
                     continue
                 }
 
+                $configPath = Join-Path $rootDir "albums.config.json"
+                if (Test-Path $configPath -PathType Leaf) {
+                    try {
+                        $cfg = Get-Content $configPath -Raw | ConvertFrom-Json
+                        $cfgAlbums = @()
+                        if ($cfg.gdrive -and $cfg.gdrive.albums) {
+                            $cfgAlbums = @($cfg.gdrive.albums | Where-Object {
+                                $_.folderId -and (-not ($_.folderId.ToString().StartsWith("YOUR_GOOGLE_DRIVE_FOLDER_ID")))
+                            })
+                        }
+                        if ($cfgAlbums.Count -gt 0) {
+                            $manifestAlbums = New-Object System.Collections.Generic.List[object]
+                            $allDrivePhotos = New-Object System.Collections.Generic.List[object]
+                            foreach ($a in $cfgAlbums) {
+                                $aTitle = if ($a.title) { $a.title.ToString() } else { "Drive Album" }
+                                $aId = if ($a.id) { $a.id.ToString() } else { To-Slug $aTitle }
+                                $items = Get-PublicDriveFolderPhotos $a.folderId.ToString() $aTitle ""
+                                foreach ($p in $items) {
+                                    $p.albumId = $aId
+                                    $allDrivePhotos.Add($p)
+                                }
+                                $manifestAlbums.Add([ordered]@{
+                                    id     = $aId
+                                    title  = $aTitle
+                                    count  = $items.Count
+                                    photos = $items
+                                })
+                            }
+                            Send-Json $res 200 ([ordered]@{
+                                mode           = "gdrive"
+                                currentId      = "all"
+                                count          = $allDrivePhotos.Count
+                                manifestAlbums = $manifestAlbums
+                            })
+                            continue
+                        }
+                    } catch {}
+                }
+
                 $albums = Get-OfflineManifestAlbums
                 $total = 0
                 foreach ($a in $albums) { $total += $a.count }
