@@ -1,0 +1,18 @@
+{
+  "title": "Family Photo Gallery",
+  "mode": "offline",
+  "gdrive": {
+    "albums": [
+      {
+        "id": "part1",
+        "title": "Family Album - Part 1",
+        "folderId": "YOUR_GOOGLE_DRIVE_FOLDER_ID_1"
+      },
+      {
+        "id": "part2",
+        "title": "Family Album - Part 2",
+        "folderId": "YOUR_GOOGLE_DRIVE_FOLDER_ID_2"
+      }
+    ]
+  }
+}
