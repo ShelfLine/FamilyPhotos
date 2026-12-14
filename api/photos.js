@@ -266,54 +266,64 @@ export default async function handler(req, res) {
       });
     }
 
-    const mode = process.env.GALLERY_MODE || (apiKey ? "gdrive" : config.mode || "offline");
+    const gdriveAlbums = process.env.GDRIVE_ALBUMS
+      ? JSON.parse(process.env.GDRIVE_ALBUMS)
+      : (config.gdrive && config.gdrive.albums) || [];
+
+    const validAlbums = gdriveAlbums.filter(
+      a => a.folderId && !String(a.folderId).startsWith("YOUR_GOOGLE_DRIVE_FOLDER_ID")
+    );
+
+    const mode = process.env.GALLERY_MODE
+      || (validAlbums.length > 0 ? "gdrive" : (apiKey ? "gdrive" : config.mode || "offline"));
     const requestedAlbum = query.album || "all";
 
     if (mode === "gdrive") {
-      if (!apiKey) {
-        return res.status(500).json({
-          error: "GOOGLE_DRIVE_API_KEY environment variable is not set."
-        });
-      }
-
-      const gdriveAlbums = process.env.GDRIVE_ALBUMS
-        ? JSON.parse(process.env.GDRIVE_ALBUMS)
-        : (config.gdrive && config.gdrive.albums) || [];
-
-      const validAlbums = gdriveAlbums.filter(
-        a => a.folderId && !a.folderId.startsWith("YOUR_GOOGLE_DRIVE_FOLDER_ID")
-      );
-
       if (validAlbums.length === 0) {
         return res.status(400).json({
           error: "No Google Drive folder IDs configured in albums.config.json or GDRIVE_ALBUMS."
         });
       }
 
+      const loadFolder = (folderId, id, title) => (
+        apiKey
+          ? fetchGDriveFolderPhotos(folderId, id, title, apiKey)
+          : fetchPublicGDriveFolderScrape(folderId, id, title)
+      );
+
       let photos = [];
       let currentTitle = "All Photos";
+      let manifestAlbums = null;
 
       if (requestedAlbum === "all") {
         const results = await Promise.all(
-          validAlbums.map(a => fetchGDriveFolderPhotos(a.folderId, a.id, a.title, apiKey))
+          validAlbums.map(async (a) => {
+            const albumId = a.id || slugify(a.title);
+            const albumTitle = a.title || "Drive Album";
+            const items = await loadFolder(a.folderId, albumId, albumTitle);
+            return { id: albumId, title: albumTitle, count: items.length, photos: items };
+          })
         );
-        photos = results.flat();
+        manifestAlbums = results;
+        photos = results.flatMap(r => r.photos);
       } else {
-        const target = validAlbums.find(a => a.id === requestedAlbum);
+        const target = validAlbums.find(a => (a.id || slugify(a.title)) === requestedAlbum);
         if (!target) {
           return res.status(404).json({ error: "Album not found" });
         }
-        currentTitle = target.title;
-        photos = await fetchGDriveFolderPhotos(target.folderId, target.id, target.title, apiKey);
+        const albumId = target.id || slugify(target.title);
+        currentTitle = target.title || "Drive Album";
+        photos = await loadFolder(target.folderId, albumId, currentTitle);
       }
 
-      res.setHeader("Cache-Control", "s-maxage=1800, stale-while-revalidate=86400");
+      res.setHeader("Cache-Control", "s-maxage=900, stale-while-revalidate=3600");
       return res.status(200).json({
         mode: "gdrive",
         albums: [
           { id: "all", title: "All Photos" },
-          ...validAlbums.map(a => ({ id: a.id, title: a.title }))
+          ...validAlbums.map(a => ({ id: a.id || slugify(a.title), title: a.title || "Drive Album" }))
         ],
+        manifestAlbums,
         currentId: requestedAlbum,
         current: currentTitle,
         count: photos.length,

@@ -1696,6 +1696,7 @@
       <div class="top-actions">
         <button id="open-folder-btn" class="btn primary" type="button">+ Add Folder</button>
         <button id="drive-btn" class="btn" type="button" title="Connect Google Drive Folder Link">☁ Drive Folder</button>
+        <button id="share-btn" class="btn" type="button" title="Open these albums on your phone or export Vercel config" style="display: none;">🔗 Share</button>
         <button id="open-files-btn" class="btn" type="button">Files</button>
         <button id="clear-all-btn" class="btn" type="button" style="display: none;">Clear</button>
         <select id="sort-select" class="select" aria-label="Sort photos">
@@ -1784,7 +1785,7 @@
           <button id="empty-files-btn" class="btn" type="button">Pick Image Files</button>
         </div>
         <div class="hint-box">
-          <strong>Tip:</strong> You can click <strong>+ Add Folder</strong> multiple times to combine folders from anywhere on your PC, drag &amp; drop folders here, or place albums in <code>photos/</code> and run <code>refresh-gallery.bat</code>.
+          <strong>Opening on your phone?</strong> Folders added via <strong>+ Add Folder</strong> or pasted in another browser stay only on that device. To see your albums on any phone, click <strong>☁ Connect Drive Folder</strong>, then click <strong>🔗 Share</strong> to open the link on your phone — or set <code>GDRIVE_ALBUMS</code> in Vercel / <code>albums.config.json</code>.
         </div>
       </div>
     </main>
@@ -1840,6 +1841,41 @@
       <div style="display:flex;justify-content:flex-end;gap:8px;">
         <button id="drive-cancel-btn" class="btn" type="button">Cancel</button>
         <button id="drive-submit-btn" class="btn primary" type="button">Load Folder Photos</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Share / Sync to Phone Modal -->
+  <div id="share-modal" class="selfie-modal" role="dialog" aria-modal="true" aria-label="Open gallery on phone or configure Vercel">
+    <div class="selfie-dialog">
+      <div class="selfie-head">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <h2>Open Albums on Phone</h2>
+          <span class="selfie-engine-pill">Cross-Device Sync</span>
+        </div>
+        <button id="share-close-btn" class="btn" type="button">✕</button>
+      </div>
+
+      <div class="hint-box" style="margin:0;">
+        <strong>Why didn't photos show on your phone?</strong> Photos added from a PC folder or pasted in a PC browser are saved only in that browser's storage. Use the <strong>Share Link</strong> below on your phone, or save the Vercel config so the main URL loads your Drive albums on every device automatically.
+      </div>
+
+      <div class="drive-field">
+        <label class="drive-label" for="share-link-input">1. Instant Phone Link (loads all your connected Drive albums on any phone)</label>
+        <input id="share-link-input" class="drive-input" type="text" readonly />
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+          <button id="share-copy-link-btn" class="btn primary" type="button">📋 Copy Phone Link</button>
+          <button id="share-native-btn" class="btn" type="button">📤 Share to Phone / WhatsApp</button>
+        </div>
+      </div>
+
+      <div class="drive-field">
+        <label class="drive-label" for="share-env-input">2. Permanent on Main Website (Vercel → Settings → Environment Variables → Key: <code>GDRIVE_ALBUMS</code>)</label>
+        <textarea id="share-env-input" class="drive-textarea" style="min-height:84px;" readonly></textarea>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:4px;">
+          <button id="share-copy-env-btn" class="btn" type="button">Copy GDRIVE_ALBUMS JSON</button>
+          <button id="share-download-config-btn" class="btn" type="button">⬇ Download albums.config.json</button>
+        </div>
       </div>
     </div>
   </div>
@@ -2034,6 +2070,10 @@
       driveLinksInput: document.getElementById("drive-links-input"),
       driveApiKeyInput: document.getElementById("drive-apikey-input"),
       driveError: document.getElementById("drive-error"),
+      shareBtn: document.getElementById("share-btn"),
+      shareModal: document.getElementById("share-modal"),
+      shareLinkInput: document.getElementById("share-link-input"),
+      shareEnvInput: document.getElementById("share-env-input"),
       selfieUpload: document.getElementById("selfie-upload"),
       selfieModal: document.getElementById("selfie-modal"),
       selfieVideo: document.getElementById("selfie-video"),
@@ -2204,6 +2244,7 @@
 
     // Google Drive pasted links persistence (localStorage)
     const DRIVE_STORAGE_KEY = "fg_gdrive_links_v1";
+    const DRIVE_FOLDERS_KEY = "fg_gdrive_folders_v1";
     const DRIVE_APIKEY_KEY = "fg_gdrive_apikey_v1";
 
     function loadSavedDrivePhotos() {
@@ -2222,6 +2263,36 @@
       } catch {}
     }
 
+    function loadSavedDriveFolders() {
+      try {
+        const raw = localStorage.getItem(DRIVE_FOLDERS_KEY);
+        const list = raw ? JSON.parse(raw) : [];
+        return Array.isArray(list) ? list.filter(f => f && f.folderId) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function saveDriveFoldersList(folders) {
+      try {
+        localStorage.setItem(DRIVE_FOLDERS_KEY, JSON.stringify(folders));
+      } catch {}
+    }
+
+    function upsertDriveFolders(entries) {
+      const existing = loadSavedDriveFolders();
+      const map = new Map(existing.map(e => [e.folderId, e]));
+      for (const item of entries) {
+        if (!item || !item.folderId) continue;
+        map.set(item.folderId, {
+          id: item.id || slugify(item.title || "drive-album"),
+          title: item.title || "Drive Album",
+          folderId: item.folderId
+        });
+      }
+      saveDriveFoldersList(Array.from(map.values()));
+    }
+
     function persistCurrentDrivePhotos() {
       const driveOnly = state.allPhotos
         .filter(p => p.isDrive)
@@ -2229,6 +2300,49 @@
           id, name, albumId, album, thumbUrl, fullUrl, downloadUrl, date, size, isDrive
         }));
       saveDrivePhotosList(driveOnly);
+    }
+
+    function getDriveFileId(photo) {
+      if (!photo) return "";
+      if (typeof photo.id === "string" && photo.id.startsWith("gdrive:")) {
+        return photo.id.slice(7);
+      }
+      const url = photo.fullUrl || photo.thumbUrl || "";
+      const m = url.match(/[?&]id=([a-zA-Z0-9_-]{15,})|\/d\/([a-zA-Z0-9_-]{15,})/);
+      return m ? (m[1] || m[2] || "") : "";
+    }
+
+    function getDriveUrlCandidates(photo, primaryUrl, isFull = false) {
+      const candidates = [];
+      if (primaryUrl) candidates.push(primaryUrl);
+      const fileId = getDriveFileId(photo);
+      if (fileId) {
+        const sizeParam = isFull ? "w1920" : "w600";
+        const fallbacks = [
+          `https://lh3.googleusercontent.com/d/${fileId}=${sizeParam}`,
+          `https://drive.google.com/thumbnail?id=${fileId}&sz=${sizeParam}`,
+          `https://drive.google.com/uc?export=view&id=${fileId}`
+        ];
+        for (const u of fallbacks) {
+          if (!candidates.includes(u)) candidates.push(u);
+        }
+      }
+      return candidates;
+    }
+
+    function setImgWithDriveFallback(img, primaryUrl, photo, isFull = false, onTerminalError = null) {
+      const candidates = getDriveUrlCandidates(photo, primaryUrl, isFull);
+      let idx = 0;
+      img.onerror = () => {
+        idx += 1;
+        if (idx < candidates.length) {
+          img.src = candidates[idx];
+        } else {
+          img.onerror = null;
+          if (typeof onTerminalError === "function") onTerminalError();
+        }
+      };
+      img.src = candidates[0] || "";
     }
 
     async function saveDirHandle(handle) {
@@ -2423,7 +2537,7 @@
             pumpThumbQueue();
           }
         } else {
-          img.src = photo.thumbUrl;
+          setImgWithDriveFallback(img, photo.thumbUrl, photo, false, () => card.classList.add("loaded"));
         }
       }
     }, { rootMargin: "400px 0px" });
@@ -2539,6 +2653,17 @@
         }
       }
       if (updatedDb.length > 0) saveLocalPhotosToDB(updatedDb);
+      const savedFolders = loadSavedDriveFolders();
+      if (savedFolders.length > 0) {
+        let changed = false;
+        for (const f of savedFolders) {
+          if (f.id === albumId || slugify(f.title) === albumId) {
+            f.title = cleanName;
+            changed = true;
+          }
+        }
+        if (changed) saveDriveFoldersList(savedFolders);
+      }
       persistCurrentDrivePhotos();
       render();
       showToast(`Renamed album to "${cleanName}"`);
@@ -2623,6 +2748,10 @@
       if (allEntry) allEntry.count = state.allPhotos.length;
 
       deleteLocalAlbumFromDB(albumId);
+      const remainingFolders = loadSavedDriveFolders().filter(
+        f => f.id !== albumId && slugify(f.title) !== albumId
+      );
+      saveDriveFoldersList(remainingFolders);
       persistCurrentDrivePhotos();
 
       if (state.allPhotos.length === 0) {
@@ -2645,6 +2774,7 @@
       clearSavedDirHandles();
       clearSavedLocalPhotosFromDB();
       saveDrivePhotosList([]);
+      saveDriveFoldersList([]);
       state.albums = [];
       state.photosByAlbum = {};
       state.allPhotos = [];
@@ -2898,7 +3028,7 @@
                 if (img.isConnected) img.src = thumbUrl || photo.thumbUrl;
               });
             } else {
-              img.src = photo.thumbUrl;
+              setImgWithDriveFallback(img, photo.thumbUrl, photo, false);
             }
             slot.appendChild(img);
             collage.appendChild(slot);
@@ -3137,7 +3267,9 @@
         img.referrerPolicy = "no-referrer";
         img.alt = photo.name || `Photo ${idx + 1}`;
         img.addEventListener("load", () => card.classList.add("loaded"), { once: true });
-        img.addEventListener("error", () => card.classList.add("loaded"), { once: true });
+        if (!photo.isDrive && !getDriveFileId(photo)) {
+          img.addEventListener("error", () => card.classList.add("loaded"), { once: true });
+        }
         card.appendChild(img);
 
         const overlay = document.createElement("div");
@@ -3211,6 +3343,7 @@
       els.emptyState.style.display = "none";
       els.viewHeader.style.display = "flex";
       els.backAlbumsBtn.style.display = state.view === "photos" ? "inline-flex" : "none";
+      els.shareBtn.style.display = loadSavedDriveFolders().length > 0 ? "inline-flex" : "none";
 
       if (state.view === "dashboard") {
         els.timeline.style.display = "none";
@@ -3228,7 +3361,9 @@
 
     async function selectAlbum(albumId) {
       state.view = "photos";
-      if (state.mode === "gdrive") {
+      const hasCached = albumId === "all" || albumId === "favorites" || albumId === "selfie-matches"
+        || (Array.isArray(state.photosByAlbum[albumId]) && state.photosByAlbum[albumId].length > 0);
+      if (state.mode === "gdrive" && !hasCached) {
         await fetchServerAlbum(albumId);
         return;
       }
@@ -3249,17 +3384,17 @@
         }
         setModeBadge(data.mode || "offline");
 
+        if (Array.isArray(data.manifestAlbums)) {
+          loadManifestObject({ albums: data.manifestAlbums }, data.mode || "offline");
+          return true;
+        }
+
         if (data.mode === "gdrive") {
           state.albums = data.albums || [];
           state.activeAlbumId = data.currentId || albumId;
           state.photosByAlbum[state.activeAlbumId] = data.photos || [];
           if (state.activeAlbumId === "all") state.allPhotos = data.photos || [];
           render();
-          return true;
-        }
-
-        if (Array.isArray(data.manifestAlbums)) {
-          loadManifestObject({ albums: data.manifestAlbums }, "offline");
           return true;
         }
 
@@ -3378,7 +3513,7 @@
         img.loading = "lazy";
         img.referrerPolicy = "no-referrer";
         img.alt = p.name || "";
-        img.src = state.thumbUrls.get(p.id) || p.thumbUrl;
+        setImgWithDriveFallback(img, state.thumbUrls.get(p.id) || p.thumbUrl, p, false);
         btn.appendChild(img);
         frag.appendChild(btn);
       }
@@ -3441,23 +3576,31 @@
       }, state.slideshowSpeed);
     }
 
-    function loadAndDecode(imgEl, src) {
+    function loadAndDecode(imgEl, src, photo = null) {
       return new Promise((resolve) => {
-        imgEl.onload = () => {
+        const candidates = photo ? getDriveUrlCandidates(photo, src, true) : [src];
+        let idx = 0;
+        const finish = () => {
+          imgEl.onerror = null;
           if (typeof imgEl.decode === "function") {
             imgEl.decode().catch(() => {}).finally(resolve);
           } else {
             resolve();
           }
         };
-        imgEl.onerror = resolve;
-        imgEl.src = src;
-        if (imgEl.complete && imgEl.naturalWidth > 0) {
-          if (typeof imgEl.decode === "function") {
-            imgEl.decode().catch(() => {}).finally(resolve);
+        imgEl.onload = finish;
+        imgEl.onerror = () => {
+          idx += 1;
+          if (idx < candidates.length) {
+            imgEl.src = candidates[idx];
           } else {
+            imgEl.onerror = null;
             resolve();
           }
+        };
+        imgEl.src = candidates[0] || "";
+        if (imgEl.complete && imgEl.naturalWidth > 0) {
+          finish();
         }
       });
     }
@@ -3546,7 +3689,7 @@
       nextImg.alt = photo.name || "Photo";
       nextImg.style.transform = "";
 
-      await loadAndDecode(nextImg, src);
+      await loadAndDecode(nextImg, src, photo);
       if (token !== state.slideToken || !els.lightbox.classList.contains("open")) return;
 
       state.activeLayer = nextImg === els.lbImgA ? "a" : "b";
@@ -4166,10 +4309,12 @@
         const folderEntries = parsed.filter(p => p.kind === "folder");
         const fileEntries = parsed.filter(p => p.kind === "file");
 
+        const folderMeta = [];
         const folderPromises = folderEntries.map((entry, idx) => {
           const folderTitle = customTitle
             ? (folderEntries.length > 1 ? `${customTitle} (${idx + 1})` : customTitle)
             : `Drive Album ${state.albums.filter(a => a.id !== "all").length + idx + 1}`;
+          folderMeta.push({ id: slugify(folderTitle), title: folderTitle, folderId: entry.id });
           return fetchDriveFolderViaApiOrServer(entry.id, folderTitle, apiKey);
         });
 
@@ -4202,6 +4347,7 @@
         const added = mergeGalleryItems(newPhotos, { switchView: true, showDashboardIfMulti: true });
         state.view = "dashboard";
         if (!state.allPhotos.some(p => p.isLocal)) setModeBadge("gdrive");
+        if (folderMeta.length > 0) upsertDriveFolders(folderMeta);
         persistCurrentDrivePhotos();
         render();
 
@@ -4228,6 +4374,89 @@
     document.getElementById("drive-submit-btn").addEventListener("click", handleDriveSubmit);
     els.driveModal.addEventListener("click", (e) => {
       if (e.target === els.driveModal) closeDriveModal();
+    });
+
+    function encodeSharePayload(folders) {
+      const compact = folders.map(f => ({ id: f.id || slugify(f.title), title: f.title, folderId: f.folderId }));
+      const json = JSON.stringify(compact);
+      const bytes = new TextEncoder().encode(json);
+      let bin = "";
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    }
+
+    function decodeSharePayload(raw) {
+      try {
+        if (!raw) return [];
+        const b64 = raw.replace(/-/g, "+").replace(/_/g, "/");
+        const padded = b64 + "===".slice((b64.length + 3) % 4);
+        const bin = atob(padded);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        const list = JSON.parse(new TextDecoder().decode(bytes));
+        return Array.isArray(list) ? list.filter(x => x && x.folderId) : [];
+      } catch {
+        return [];
+      }
+    }
+
+    function openShareModal() {
+      const folders = loadSavedDriveFolders();
+      if (folders.length === 0) {
+        showToast("Connect at least one Google Drive folder first.");
+        return;
+      }
+      const shareToken = encodeSharePayload(folders);
+      const base = `${window.location.origin}${window.location.pathname}`;
+      els.shareLinkInput.value = `${base}?share=${shareToken}`;
+      els.shareEnvInput.value = JSON.stringify(folders);
+      els.shareModal.classList.add("open");
+    }
+
+    function closeShareModal() {
+      els.shareModal.classList.remove("open");
+    }
+
+    async function copyTextSafe(text, okMsg) {
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast(okMsg);
+      } catch {
+        showToast("Select and copy the text manually");
+      }
+    }
+
+    els.shareBtn.addEventListener("click", openShareModal);
+    document.getElementById("share-close-btn").addEventListener("click", closeShareModal);
+    els.shareModal.addEventListener("click", (e) => {
+      if (e.target === els.shareModal) closeShareModal();
+    });
+    document.getElementById("share-copy-link-btn").addEventListener("click", () => {
+      copyTextSafe(els.shareLinkInput.value, "Phone share link copied!");
+    });
+    document.getElementById("share-native-btn").addEventListener("click", async () => {
+      const url = els.shareLinkInput.value;
+      if (navigator.share) {
+        try {
+          await navigator.share({ title: "Family Photo Albums", text: "Open our family photo albums:", url });
+          return;
+        } catch {}
+      }
+      copyTextSafe(url, "Link copied! Send it to your phone.");
+    });
+    document.getElementById("share-copy-env-btn").addEventListener("click", () => {
+      copyTextSafe(els.shareEnvInput.value, "Copied GDRIVE_ALBUMS JSON for Vercel!");
+    });
+    document.getElementById("share-download-config-btn").addEventListener("click", () => {
+      const folders = loadSavedDriveFolders();
+      const cfg = { title: "Family Photo Gallery", mode: "gdrive", gdrive: { albums: folders } };
+      const blob = new Blob([JSON.stringify(cfg, null, 2)], { type: "application/json" });
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = "albums.config.json";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+      showToast("Downloaded albums.config.json");
     });
 
     document.getElementById("selfie-btn").addEventListener("click", openSelfieModal);
@@ -4542,6 +4771,38 @@
       if (savedDrive.length > 0) {
         if (!state.allPhotos.some(p => p.isLocal)) setModeBadge("gdrive");
         mergeGalleryItems(savedDrive, { switchView: state.allPhotos.length === 0, showDashboardIfMulti: true });
+      }
+
+      // Import shared Google Drive folders from ?share=... link (e.g. opened on a phone)
+      const urlParams = new URLSearchParams(window.location.search);
+      const shareRaw = urlParams.get("share");
+      if (shareRaw) {
+        const sharedFolders = decodeSharePayload(shareRaw);
+        if (sharedFolders.length > 0) {
+          els.status.textContent = "Loading shared albums...";
+          try {
+            let apiKey = "";
+            try { apiKey = localStorage.getItem(DRIVE_APIKEY_KEY) || ""; } catch {}
+            const loaded = await Promise.all(
+              sharedFolders.map(f => fetchDriveFolderViaApiOrServer(f.folderId, f.title || "Drive Album", apiKey).catch(() => []))
+            );
+            const sharedPhotos = loaded.flat();
+            if (sharedPhotos.length > 0) {
+              upsertDriveFolders(sharedFolders);
+              if (!state.allPhotos.some(p => p.isLocal)) setModeBadge("gdrive");
+              mergeGalleryItems(sharedPhotos, { switchView: true, showDashboardIfMulti: true });
+              state.view = "dashboard";
+              persistCurrentDrivePhotos();
+              render();
+              showToast(`Loaded ${sharedFolders.length} shared album${sharedFolders.length === 1 ? "" : "s"}!`);
+            }
+          } catch {}
+        }
+        try {
+          urlParams.delete("share");
+          const nextSearch = urlParams.toString();
+          window.history.replaceState(null, "", `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${window.location.hash}`);
+        } catch {}
       }
 
       if (state.allPhotos.length === 0 && window.isSecureContext && typeof window.showDirectoryPicker === "function") {
